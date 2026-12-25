@@ -237,7 +237,7 @@ impl WebKitRenderer {
                         }
                         // Google refuses to sign anyone in inside an embedded
                         // webview, so that step moves to the system browser.
-                        if needs_system_browser(uri.as_str()) {
+                        if needs_system_browser(uri.as_str(), authentication_flow.get()) {
                             decision.ignore();
                             crate::sign_in::start_browser_sign_in(&app_handle);
                             return true;
@@ -322,7 +322,7 @@ impl WebKitRenderer {
                                     decision.ignore();
                                     return true;
                                 }
-                                if needs_system_browser(uri.as_str()) {
+                                if needs_system_browser(uri.as_str(), true) {
                                     crate::sign_in::start_browser_sign_in(&app_handle);
                                     decision.ignore();
                                     return true;
@@ -825,8 +825,13 @@ fn offer_software_rendering(app_handle: &tauri::AppHandle, data_dir: &std::path:
         });
 }
 
-fn needs_system_browser(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|url| crate::navigation::needs_system_browser(&url))
+/// A Google page only counts while signing in to Slack; any other time it is an
+/// ordinary link and opens in the browser as it always did.
+fn needs_system_browser(value: &str, signing_in: bool) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        crate::navigation::needs_system_browser(&url)
+            && (signing_in || url.host_str() != Some("accounts.google.com"))
+    })
 }
 
 fn is_https_url(value: &str) -> bool {
