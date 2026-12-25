@@ -71,3 +71,24 @@ jobs:
           dash -n install.sh
           bash -n install.sh
           shellcheck install.sh
+
+  # Temporary: measure the release profile. Removed after the run.
+  size:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci && npm run build
+        working-directory: apps/desktop
+      - name: Release build without the new settings
+        run: |
+          CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release
+          echo "SIZE before $(stat -c %s target/release/slackinux)"
+      - name: Release build with them
+        run: |
+          cargo build --release
+          echo "SIZE after $(stat -c %s target/release/slackinux)"
