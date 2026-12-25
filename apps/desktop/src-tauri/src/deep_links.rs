@@ -114,9 +114,8 @@ pub fn slack_deep_link_to_web(value: &str) -> Option<Url> {
         return None;
     }
 
-    // One-time authentication callbacks are not ordinary workspace links.
-    // Slackinux deliberately does not consume or redeem them; authentication
-    // happens inside the isolated webview.
+    // One-time sign-in callbacks are not ordinary workspace links, and are
+    // never turned into a page address here; `sign_in` redeems them.
     if link
         .host_str()
         .is_some_and(|host| host.eq_ignore_ascii_case("login-v2"))

@@ -38,7 +38,28 @@ pub fn slack_masked_user_agent() -> String {
         .to_string()
 }
 
+/// Google's sign-in pages, and the Slack step that leads to them. Google blocks
+/// these in embedded webviews whatever user agent they report.
+pub fn needs_system_browser(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    match url.host_str() {
+        Some("accounts.google.com") => true,
+        Some(host) if is_slack_owned_host(host) => {
+            url.path().starts_with("/signin/oauth/google/")
+                || url.path().starts_with("/workspace-signin/oauth/google/")
+        }
+        _ => false,
+    }
+}
+
 pub fn classify_url(url: &Url) -> NavigationDecision {
+    // The local dev server is only trusted in development builds.
+    classify(url, cfg!(debug_assertions))
+}
+
+fn classify(url: &Url, dev_server: bool) -> NavigationDecision {
     if url.scheme() == "tauri" {
         return if matches!(url.host_str(), Some("localhost" | "tauri.localhost")) {
             NavigationDecision::AllowInternal
@@ -61,7 +82,8 @@ pub fn classify_url(url: &Url) -> NavigationDecision {
 
     let host_lower = host.to_lowercase();
 
-    if matches!(url.scheme(), "http" | "https")
+    if dev_server
+        && matches!(url.scheme(), "http" | "https")
         && (host_lower == "localhost" || host_lower == "tauri.localhost")
     {
         return NavigationDecision::AllowInternal;
@@ -201,6 +223,33 @@ mod tests {
     fn denies_insecure_slack_origin() {
         let url = Url::parse("http://app.slack.com/client").unwrap();
         assert_eq!(classify_url(&url), NavigationDecision::Deny);
+    }
+
+    #[test]
+    fn release_builds_do_not_load_localhost_in_the_app() {
+        let url = Url::parse("http://localhost:3000/").unwrap();
+        assert_eq!(classify(&url, false), NavigationDecision::OpenExternally);
+    }
+
+    #[test]
+    fn google_sign_in_goes_to_the_system_browser() {
+        for value in [
+            "https://accounts.google.com/o/oauth2/auth?client_id=x",
+            "https://acme.slack.com/signin/oauth/google/start",
+            "https://slack.com/workspace-signin/oauth/google/start",
+        ] {
+            assert!(needs_system_browser(&Url::parse(value).unwrap()), "{value}");
+        }
+        for value in [
+            "https://slack.com/signin",
+            "https://accounts.google.com.evil.example/",
+            "https://evil.example/signin/oauth/google/start",
+        ] {
+            assert!(
+                !needs_system_browser(&Url::parse(value).unwrap()),
+                "{value}"
+            );
+        }
     }
 
     #[test]

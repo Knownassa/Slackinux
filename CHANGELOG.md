@@ -28,6 +28,21 @@ All notable changes to Slackinux are documented here.
 
 ## Unreleased
 
+- Added **Sign In with Browser**: sign in with the system browser and return to
+  Slackinux. Google sign-in now always uses it.
+- The tray icon shows a red dot while something is unread.
+- Added **Start on Login**, opening to the tray.
+- Spell-check follows the system language, with English as well.
+- Downloads now go to the Downloads folder. Files saved earlier stay in the app
+  data `downloads/` folder.
+- Faster start and page loads: graphics detection runs once per launch and
+  other startup helpers no longer block the window.
+- Smaller release builds (link-time optimisation, stripped symbols).
+- Release builds no longer open `localhost` pages inside the app.
+- Notification titles are no longer written to the log.
+- Fixed a confirmed software-rendering choice being forgotten after one
+  successful load.
+
 ## 0.2.5 - 2026-08-02
 
 - Fixed AppImage host-runtime selection by bypassing the packaged binary's

@@ -12,7 +12,10 @@ use url::Url;
 async fn open_uri_via_portal(uri: &str) -> Result<(), String> {
     use ashpd::desktop::open_uri::OpenFileRequest;
 
-    log::debug!("portal: opening {uri} via XDG Desktop Portal");
+    log::debug!(
+        "portal: opening {} via XDG Desktop Portal",
+        crate::deep_links::redact_sensitive_url(uri)
+    );
     let url = Url::parse(uri).map_err(|e| format!("portal: invalid uri {uri}: {e}"))?;
     OpenFileRequest::default()
         .send_uri(&url)
@@ -32,7 +35,10 @@ fn open_uri_sync(uri: &str) -> Result<(), String> {
 
 /// Fallback using the `open` crate (spawns a detached process).
 fn open_fallback(uri: &str) -> Result<(), String> {
-    log::debug!("portal: opening {uri} via fallback (open crate)");
+    log::debug!(
+        "portal: opening {} via fallback (open crate)",
+        crate::deep_links::redact_sensitive_url(uri)
+    );
     open::that_detached(uri).map_err(|e| format!("fallback open failed: {e}"))
 }
 

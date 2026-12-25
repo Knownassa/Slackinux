@@ -334,7 +334,14 @@ fn discrete_target(gpus: &[Gpu]) -> Option<Target> {
     None
 }
 
+/// Runs `lspci` once per launch. The crash handling asks for the hardware on
+/// every page load, on the UI thread.
 fn detect_gpus() -> Vec<Gpu> {
+    static GPUS: OnceLock<Vec<Gpu>> = OnceLock::new();
+    GPUS.get_or_init(probe_gpus).clone()
+}
+
+fn probe_gpus() -> Vec<Gpu> {
     let output = match Command::new("lspci").args(["-nnk", "-D"]).output() {
         Ok(o) if o.status.success() => o.stdout,
         _ => {
@@ -624,8 +631,28 @@ pub fn record_success(data_dir: &Path) {
     let key = signature.key();
     let path = fallback_store_path(data_dir);
     let mut store = load_fallback_store(&path);
-    store.signatures.remove(&key);
-    save_fallback_store(&path, &store);
+    if clear_crashes(&mut store, key) {
+        save_fallback_store(&path, &store);
+    }
+}
+
+/// Forgets past crashes but keeps a software-rendering choice the user
+/// confirmed. Returns whether anything changed.
+fn clear_crashes(store: &mut GpuFallbackStore, key: u64) -> bool {
+    let Some(state) = store.signatures.get(&key) else {
+        return false;
+    };
+    if !state.software_confirmed {
+        store.signatures.remove(&key);
+        return true;
+    }
+    if state.consecutive_crashes == 0 {
+        return false;
+    }
+    if let Some(state) = store.signatures.get_mut(&key) {
+        state.consecutive_crashes = 0;
+    }
+    true
 }
 
 /// Persists a user-confirmed software fallback for the current signature.
@@ -874,6 +901,32 @@ mod tests {
         assert_eq!(record_crash(&dir), CrashAction::OfferSoftware);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clean_load_keeps_a_confirmed_software_choice() {
+        let mut store = GpuFallbackStore::default();
+        store.signatures.insert(
+            1,
+            GpuFallbackState {
+                consecutive_crashes: 3,
+                software_offered: true,
+                software_confirmed: true,
+                ..Default::default()
+            },
+        );
+        store.signatures.insert(
+            2,
+            GpuFallbackState {
+                consecutive_crashes: 1,
+                ..Default::default()
+            },
+        );
+        assert!(clear_crashes(&mut store, 1));
+        assert!(store.signatures[&1].software_confirmed);
+        assert!(!clear_crashes(&mut store, 1));
+        assert!(clear_crashes(&mut store, 2));
+        assert!(!store.signatures.contains_key(&2));
     }
 
     #[test]
