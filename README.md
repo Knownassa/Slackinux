@@ -46,7 +46,7 @@ Slack Web experience and adding desktop integration around it.
 | | Slackinux approach |
 |---|---|
 | **Renderer** | Host WebKitGTK 4.1 when available; AppImage runtime fallback |
-| **Desktop integration** | Tray, unread count, notifications, shortcuts, downloads, and custom window chrome |
+| **Desktop integration** | Tray with unread dot, notifications, shortcuts, downloads, start on login, and custom window chrome |
 | **Updates** | Signed GitHub releases with in-app notification and verification |
 | **Security boundary** | Remote Slack content receives zero Tauri host capabilities |
 | **Distribution** | AppImage, Debian/Ubuntu `.deb`, and Fedora/RHEL/openSUSE `.rpm` |
@@ -221,10 +221,20 @@ Use **Help → Diagnostics** to open the rotating log folder, copy a privacy-saf
 system summary, or open a pre-filled GitHub bug report. Slackinux never adds
 Slack messages, cookies, tokens, or workspace content to the copied summary.
 
-Choose **Account → Sign In / Add Workspace…** to authenticate inside
-Slackinux. Workspace SSO opens in a separate in-app window that shares cookies
-with the main Slack view. Ordinary workspace and channel `slack://` links are
-supported after authentication.
+Choose **Account → Sign In with Browser…** (also in the tray menu) to sign in
+with your default browser, where your passwords, passkeys and single sign-on
+already work. Slack then hands the sign-in back to Slackinux through a
+`slack://` link. Google sign-in always goes this way, because Google blocks
+embedded webviews. Your browser may ask once to open Slackinux; if another
+Slack app is installed, choose Slackinux.
+
+**Account → Sign In in This Window…** still signs in inside Slackinux, with
+workspace SSO in a separate in-app window that shares cookies with the main
+view. Ordinary workspace and channel `slack://` links are supported after
+authentication.
+
+The tray icon shows a red dot while something is unread. **Account → Start on
+Login** opens Slackinux to the tray when you log in.
 
 ---
 
@@ -256,7 +266,8 @@ All data lives under the platform app-data directory
 
 - `settings.json` — zoom, DND, GPU preference, and update-check settings
   (`auto_check_updates`, `last_update_check_unix`)
-- `downloads/` — files saved from Slack
+
+Files saved from Slack go to your Downloads folder.
 
 Settings are written automatically; there is no config file to hand-edit.
 Diagnostic logs go to `$XDG_STATE_HOME/slackinux/logs/` (normally
@@ -305,6 +316,10 @@ with `scripts/check-version-consistency.sh` (also run in CI).
 - Navigations are classified at the WebKitGTK policy level: main-frame Slack
   pages load in-app, external links open in your browser, third-party
   sub-frames (analytics, SSO) load normally, everything else is denied.
+- Browser sign-in redeems Slack's one-time token in a hidden window with no
+  Tauri capabilities. A sign-in link you did not start is only used after you
+  confirm it, and tokens are never logged.
+- Notification titles and message text are not written to the log.
 - Updater signatures are enforced by Tauri and cannot be disabled; updates
   travel over HTTPS only.
 

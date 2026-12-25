@@ -1,3 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["apps/desktop/src-tauri"]
+
+# Smaller binary and faster start for the builds people download.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

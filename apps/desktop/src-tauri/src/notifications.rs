@@ -45,10 +45,8 @@ pub fn setup_notification_handler(
 ) {
     webview.connect_show_notification(move |_webview, wkn| {
         if mgr.is_dnd() {
-            info!(
-                "notification suppressed (DND): {}",
-                wkn.title().unwrap_or_default()
-            );
+            // Titles name people and channels, so they stay out of the log.
+            info!("notification suppressed (DND)");
             wkn.close();
             return true;
         }
@@ -57,7 +55,7 @@ pub fn setup_notification_handler(
         let body: String = wkn.body().unwrap_or_default().into();
         let tag: Option<String> = wkn.tag().map(|t| t.into());
 
-        info!("notification: {title}");
+        info!("notification received");
 
         let mut n = notify_rust::Notification::new();
         n.summary(&title)
@@ -76,11 +74,10 @@ pub fn setup_notification_handler(
             Ok(handle) => {
                 wkn.close();
                 let ah = app_handle.clone();
-                let notif_title = title.clone();
                 std::thread::spawn(move || {
                     handle.wait_for_action(|action| {
                         if action == "default" {
-                            info!("notification clicked: {notif_title}");
+                            info!("notification clicked");
                             if let Some(window) = ah.get_webview_window("main") {
                                 let _ = window.show();
                                 let _ = window.set_focus();

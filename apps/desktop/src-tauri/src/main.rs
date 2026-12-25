@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod deep_links;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod diagnostics;
 mod error;
 #[cfg(target_os = "linux")]
@@ -17,6 +19,8 @@ mod portal;
 mod renderer;
 mod runtime;
 mod settings;
+#[cfg(target_os = "linux")]
+mod sign_in;
 mod theme;
 mod updates;
 
@@ -52,10 +56,10 @@ struct AppState {
     huddle_browser: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Ordinary workspace/channel links can race the final part of application
-/// setup when a second process is launched during startup. Preserve them until
-/// the renderer has been managed by Tauri.
-static PENDING_SLACK_URLS: OnceLock<Mutex<Vec<Url>>> = OnceLock::new();
+/// Slack links can race the final part of application setup when a second
+/// process is launched during startup. Preserve them until the renderer has been
+/// managed by Tauri. Never log these: a sign-in link carries a one-time token.
+static PENDING_SLACK_LINKS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 impl AppState {
     /// Rebuilds the persisted settings snapshot from the live state.
@@ -131,18 +135,25 @@ fn main() -> AppResult<()> {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 // The custom GTK titlebar owns decoration state; restoring a
-                // stale `decorated` flag collapses the frame to 1x1.
+                // stale `decorated` flag collapses the frame to 1x1. Visibility
+                // stays with the app, so a hidden start or the hidden sign-in
+                // window is never shown by restored state.
                 .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        .difference(tauri_plugin_window_state::StateFlags::DECORATIONS),
+                    tauri_plugin_window_state::StateFlags::all().difference(
+                        tauri_plugin_window_state::StateFlags::DECORATIONS
+                            | tauri_plugin_window_state::StateFlags::VISIBLE,
+                    ),
                 )
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Mutex::new(sign_in::SignInState::default()))
         .setup(move |app| {
+            // These all start other programs, so they run beside the UI thread
+            // instead of holding up the first window.
             #[cfg(target_os = "linux")]
-            {
+            std::thread::spawn(|| {
                 // AppImages do not have a traditional installer. Repair the
                 // stable launcher on every start so moving the AppImage or
                 // updating it cannot leave Slack links pointing at an
@@ -152,7 +163,13 @@ fn main() -> AppResult<()> {
                 } else {
                     info!("Slack URL handler is registered");
                 }
-            }
+                if desktop::starts_on_login() {
+                    if let Err(err) = desktop::set_start_on_login(true) {
+                        warn!("could not refresh the start-on-login entry: {err}");
+                    }
+                }
+                log_media_capabilities();
+            });
 
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir).ok();
@@ -174,11 +191,6 @@ fn main() -> AppResult<()> {
             {
                 let applied = gpu::apply(user_settings.graphics_mode, &data_dir);
                 info!("graphics: {}", applied.describe());
-            }
-
-            #[cfg(target_os = "linux")]
-            {
-                log_media_capabilities();
             }
 
             let slack_url = "https://app.slack.com/client"
@@ -222,7 +234,10 @@ fn main() -> AppResult<()> {
 
             let theme_preference = Arc::new(std::sync::Mutex::new(user_settings.theme_preference));
 
-            let download_dir = data_dir.join("downloads");
+            let download_dir = app
+                .path()
+                .download_dir()
+                .unwrap_or_else(|_| data_dir.join("downloads"));
             std::fs::create_dir_all(&download_dir).ok();
 
             let notif_mgr = Arc::new(NotificationManager::new());
@@ -233,8 +248,11 @@ fn main() -> AppResult<()> {
             let tray_show = MenuItemBuilder::with_id("tray_show", "Show Slackinux").build(app)?;
             let tray_quit =
                 MenuItemBuilder::with_id("tray_quit", "Quit").accelerator("CmdOrCtrl+Q").build(app)?;
+            let tray_sign_in =
+                MenuItemBuilder::with_id("login_browser", "Sign In with Browser…").build(app)?;
             let tray_menu = MenuBuilder::new(app)
                 .item(&tray_show)
+                .item(&tray_sign_in)
                 .item(&tray_quit)
                 .build()?;
 
@@ -307,6 +325,10 @@ fn main() -> AppResult<()> {
                 #[cfg(target_os = "linux")]
                 {
                     let tt = tray.clone();
+                    let plain_icon = app.default_window_icon().map(|icon| {
+                        (icon.rgba().to_vec(), icon.width(), icon.height())
+                    });
+                    let shows_unread = AtomicBool::new(false);
                     let handle = app.handle().clone();
                     let win_title = window.clone();
                     webkit.setup_linux(
@@ -316,6 +338,21 @@ fn main() -> AppResult<()> {
                                 let _: Result<(), _> = tt.set_tooltip(Some(format!("Slackinux ({unread})")));
                             } else {
                                 let _: Result<(), _> = tt.set_tooltip(Some("Slackinux"));
+                            }
+                            // Linux trays rewrite an icon file on every change,
+                            // so only touch the icon when the state flips.
+                            let has_unread = desktop::title_has_unread(title);
+                            if shows_unread.swap(has_unread, Ordering::Relaxed) != has_unread {
+                                if let Some((rgba, width, height)) = plain_icon.as_ref() {
+                                    let pixels = if has_unread {
+                                        desktop::badged_icon(rgba, *width, *height)
+                                    } else {
+                                        rgba.clone()
+                                    };
+                                    let icon =
+                                        tauri::image::Image::new_owned(pixels, *width, *height);
+                                    let _ = tt.set_icon(Some(icon));
+                                }
                             }
                             let _ = win_title.set_title(title);
                         },
@@ -399,8 +436,16 @@ fn main() -> AppResult<()> {
             let history_forward = MenuItemBuilder::with_id("history_forward", "Forward")
                 .accelerator("Alt+Right")
                 .build(app)?;
+            let login_browser =
+                MenuItemBuilder::with_id("login_browser", "Sign In with Browser…").build(app)?;
             let login_in_app =
-                MenuItemBuilder::with_id("login_in_app", "Sign In / Add Workspace…").build(app)?;
+                MenuItemBuilder::with_id("login_in_app", "Sign In in This Window…").build(app)?;
+            let start_on_login = tauri::menu::CheckMenuItemBuilder::with_id(
+                "start_on_login",
+                "Start on Login",
+            )
+            .checked(desktop::starts_on_login())
+            .build(app)?;
             let dnd_toggle = tauri::menu::CheckMenuItemBuilder::with_id(
                 "dnd_toggle",
                 "Do Not Disturb",
@@ -574,10 +619,12 @@ fn main() -> AppResult<()> {
                 .item(&about)
                 .build()?;
 
-            let account_menu = SubmenuBuilder::new(app, "Account")
+            let account_menu = SubmenuBuilder::with_id(app, "account", "Account")
+                .item(&login_browser)
                 .item(&login_in_app)
                 .separator()
                 .item(&dnd_toggle)
+                .item(&start_on_login)
                 .item(&clear_cache)
                 .build()?;
 
@@ -621,9 +668,14 @@ fn main() -> AppResult<()> {
                 .unwrap_or(slack_url);
             info!("navigating to Slack URL");
             renderer.navigate(initial_url.as_str())?;
-            drain_pending_slack_urls(&handle);
+            let args = env::args().collect::<Vec<_>>();
+            handle_sign_in_args(&handle, &args);
+            drain_pending_slack_links(&handle);
 
-            window.show().map_err(AppError::Tauri)?;
+            // `--hidden` is how the start-on-login entry opens to the tray.
+            if !args.iter().any(|arg| arg == "--hidden") {
+                window.show().map_err(AppError::Tauri)?;
+            }
 
             updates::schedule_startup_check(app.handle().clone());
 
@@ -682,6 +734,16 @@ fn main() -> AppResult<()> {
                     let _ = state.renderer.set_zoom_level(level);
                     state.settings().save(&state.data_dir);
                     info!("zoom: {level:.1}x");
+                }
+                "login_browser" => {
+                    sign_in::start_browser_sign_in(app);
+                }
+                "start_on_login" => {
+                    let enabled = !desktop::starts_on_login();
+                    if let Err(err) = desktop::set_start_on_login(enabled) {
+                        error!("could not change start on login: {err}");
+                    }
+                    set_start_on_login_check(app);
                 }
                 "login_in_app" => {
                     let state = app.state::<AppState>();
@@ -989,45 +1051,58 @@ fn parse_unread_count(title: &str) -> u32 {
 }
 
 fn handle_slack_launch_args(app: &tauri::AppHandle, args: &[String]) {
-    let Some(url) = deep_links::slack_url_from_args(args) else {
+    let links = args
+        .iter()
+        .filter(|arg| arg.starts_with("slack:"))
+        .cloned()
+        .collect::<Vec<_>>();
+    if links.is_empty() {
         return;
-    };
-    let Some(state) = app.try_state::<AppState>() else {
-        warn!("Slack URL arrived before the renderer was ready; queued it");
-        PENDING_SLACK_URLS
+    }
+    if app.try_state::<AppState>().is_none() {
+        warn!("Slack link arrived before the renderer was ready; queued it");
+        PENDING_SLACK_LINKS
             .get_or_init(|| Mutex::new(Vec::new()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(url);
+            .extend(links);
         return;
-    };
-    open_slack_url(&state, &url);
+    }
+    open_slack_links(app, &links);
 }
 
-fn open_slack_url(state: &AppState, url: &Url) {
-    info!("opening Slack deep link in Slackinux");
-    if let Err(err) = state.renderer.navigate(url.as_str()) {
-        error!("failed to open Slack deep link: {err}");
+/// Redeems any browser sign-in link among `args`.
+fn handle_sign_in_args(app: &tauri::AppHandle, args: &[String]) {
+    #[cfg(target_os = "linux")]
+    for login in args.iter().filter_map(|arg| sign_in::parse_magic_link(arg)) {
+        sign_in::handle_magic_login(app, login);
     }
 }
 
-fn drain_pending_slack_urls(app: &tauri::AppHandle) {
-    let Some(pending) = PENDING_SLACK_URLS.get() else {
+fn open_slack_links(app: &tauri::AppHandle, links: &[String]) {
+    handle_sign_in_args(app, links);
+    if let Some(url) = deep_links::slack_url_from_args(links) {
+        info!("opening Slack deep link in Slackinux");
+        if let Err(err) = app.state::<AppState>().renderer.navigate(url.as_str()) {
+            error!("failed to open Slack deep link: {err}");
+        }
+    }
+}
+
+fn drain_pending_slack_links(app: &tauri::AppHandle) {
+    let Some(pending) = PENDING_SLACK_LINKS.get() else {
         return;
     };
-    let urls = std::mem::take(
+    let links = std::mem::take(
         &mut *pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
     );
-    if urls.is_empty() {
+    if links.is_empty() {
         return;
     }
-    let state = app.state::<AppState>();
-    info!("processing {} queued Slack URL(s)", urls.len());
-    for url in urls {
-        open_slack_url(&state, &url);
-    }
+    info!("processing {} queued Slack link(s)", links.len());
+    open_slack_links(app, &links);
 }
 
 /// Spawn the stable AppImage path (when present), then let the child wait for
@@ -1087,6 +1162,18 @@ fn wait_for_restart_parent() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Shows what the autostart folder really holds.
+fn set_start_on_login_check(app: &tauri::AppHandle) {
+    use tauri::menu::MenuItemKind;
+    let Some(MenuItemKind::Submenu(account)) = app.menu().and_then(|menu| menu.get("account"))
+    else {
+        return;
+    };
+    if let Some(MenuItemKind::Check(item)) = account.get("start_on_login") {
+        let _ = item.set_checked(desktop::starts_on_login());
     }
 }
 

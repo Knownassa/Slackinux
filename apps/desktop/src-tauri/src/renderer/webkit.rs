@@ -141,8 +141,13 @@ impl WebKitRenderer {
             let wk = pw.inner();
             if let Some(ctx) = wk.context() {
                 ctx.set_spell_checking_enabled(true);
-                ctx.set_spell_checking_languages(&["en_US"]);
-                info!("Spellcheck: enabled (en_US)");
+                let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                    .iter()
+                    .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+                let languages = crate::desktop::spellcheck_languages(locale.as_deref());
+                let languages = languages.iter().map(String::as_str).collect::<Vec<_>>();
+                ctx.set_spell_checking_languages(&languages);
+                info!("Spellcheck: enabled ({})", languages.join(", "));
             } else {
                 warn!("Spellcheck: could not get WebKitGTK context");
             }
@@ -230,6 +235,13 @@ impl WebKitRenderer {
                         if is_slack_client_page(uri.as_str()) {
                             authentication_flow.set(false);
                         }
+                        // Google refuses to sign anyone in inside an embedded
+                        // webview, so that step moves to the system browser.
+                        if needs_system_browser(uri.as_str()) {
+                            decision.ignore();
+                            crate::sign_in::start_browser_sign_in(&app_handle);
+                            return true;
+                        }
                         match classify(uri.as_str()) {
                             Some(crate::navigation::NavigationDecision::AllowInternal) => {
                                 info!(
@@ -310,6 +322,11 @@ impl WebKitRenderer {
                                     decision.ignore();
                                     return true;
                                 }
+                                if needs_system_browser(uri.as_str()) {
+                                    crate::sign_in::start_browser_sign_in(&app_handle);
+                                    decision.ignore();
+                                    return true;
+                                }
                                 if let Ok(url) = parsed {
                                     let id = POPUP_ID.fetch_add(1, Ordering::Relaxed);
                                     info!(
@@ -328,7 +345,11 @@ impl WebKitRenderer {
                                         tauri::WebviewUrl::External(url),
                                     )
                                     .title("Slackinux — Sign in")
-                                    .inner_size(900.0, 720.0);
+                                    .inner_size(900.0, 720.0)
+                                    // Sign-in pages have no reason to leave HTTPS.
+                                    .on_navigation(|url| {
+                                        matches!(url.scheme(), "https" | "about")
+                                    });
                                     let popup_builder = if webkit_data_dir.exists() {
                                         popup_builder.data_directory(webkit_data_dir.clone())
                                     } else {
@@ -372,15 +393,15 @@ impl WebKitRenderer {
                                         Err(error) => warn!("could not create SSO window: {error}"),
                                     }
                                 } else {
-                                    warn!("popup: {uri} -> invalid URL, blocked");
+                                    warn!("popup: invalid URL, blocked");
                                 }
                             }
                             "mailto" | "tel" => {
-                                info!("popup: {uri} -> OpenExternally");
+                                info!("popup: {scheme} link -> OpenExternally");
                                 let _ = crate::portal::open_uri(uri.as_str());
                             }
                             _ => {
-                                info!("popup: {uri} -> blocked");
+                                info!("popup: {scheme} link -> blocked");
                             }
                         }
                         decision.ignore();
@@ -802,6 +823,10 @@ fn offer_software_rendering(app_handle: &tauri::AppHandle, data_dir: &std::path:
                 info!("user declined software rendering; keeping the current mode");
             }
         });
+}
+
+fn needs_system_browser(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| crate::navigation::needs_system_browser(&url))
 }
 
 fn is_https_url(value: &str) -> bool {

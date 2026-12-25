@@ -36,7 +36,7 @@ const error = new URLSearchParams(window.location.search).get("error");
 if (error === "timeout") {
   window.clearTimeout(navTimeout);
   showError(
-    "Slack stayed blank while loading. Try again, or use Account → Sign In / Add Workspace. You can also change Graphics mode and restart from the top panel.",
+    "Slack stayed blank while loading. Try again, or use Account → Sign In with Browser. You can also change Graphics mode and restart from the top panel.",
   );
 } else if (error === "load") {
   window.clearTimeout(navTimeout);
