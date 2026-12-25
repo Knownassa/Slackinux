@@ -26,11 +26,12 @@ pub fn badged_icon(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let radius = i64::from(width.min(height)) * 9 / 32;
     let center_x = i64::from(width) - radius - 1;
     let center_y = i64::from(height) - radius - 1;
-    for (index, pixel) in icon.chunks_exact_mut(4).enumerate() {
-        let x = (index % width as usize) as i64;
-        let y = (index / width as usize) as i64;
-        if (x - center_x).pow(2) + (y - center_y).pow(2) <= radius.pow(2) {
-            pixel.copy_from_slice(&[224, 30, 90, 255]);
+    for y in 0..i64::from(height) {
+        for x in 0..i64::from(width) {
+            if (x - center_x).pow(2) + (y - center_y).pow(2) <= radius.pow(2) {
+                let start = (y * i64::from(width) + x) as usize * 4;
+                icon[start..start + 4].copy_from_slice(&[224, 30, 90, 255]);
+            }
         }
     }
     icon
